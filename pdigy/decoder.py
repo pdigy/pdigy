@@ -59,7 +59,18 @@ class pdigyDecoder:
             thumbnail_data = f.read(thumbnail_size)
             n_patches_x    = self._hex_to_size(f.read(2))
             n_patches_y    = self._hex_to_size(f.read(2))
-            payload_size   = self._hex_to_size(f.read(4))
+            # Older files use a 4-byte length with the same format version.
+            # Bound the length before reading, including the metadata bitmap,
+            # so legacy payload bytes cannot be mistaken for an enormous size.
+            length_position = f.tell()
+            payload_size = self._hex_to_size(f.read(8))
+            remaining = os.fstat(f.fileno()).st_size - f.tell() - 512
+            if not 0 < payload_size <= remaining:
+                f.seek(length_position)
+                payload_size = self._hex_to_size(f.read(4))
+                remaining = os.fstat(f.fileno()).st_size - f.tell() - 512
+                if not 0 < payload_size <= remaining:
+                    raise ValueError("Invalid or truncated patch payload length.")
             compressed_data = f.read(payload_size)
 
             # LZMA auto-detect: try decompressing — raw payload if it fails
