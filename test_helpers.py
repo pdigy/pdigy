@@ -227,10 +227,18 @@ def make_bench_tasks(tiff_path, svs_path, dicom_path, dicom_lossless_path,
     from pydicom.encaps import decode_data_sequence
     from pdigy import pdigyDecoder as _Dec
 
+    def _pad_patch(image):
+        image = image.convert("RGB")
+        if image.size != (patch_size, patch_size):
+            padded = Image.new("RGB", (patch_size, patch_size), "white")
+            padded.paste(image, (0, 0))
+            return padded
+        return image
+
     def _patches_tiff():
         with Image.open(str(tiff_path)) as img:
             w, h = img.size
-            return [img.crop((l, t, min(l + patch_size, w), min(t + patch_size, h)))
+            return [_pad_patch(img.crop((l, t, min(l + patch_size, w), min(t + patch_size, h))))
                     for t in range(0, h, patch_size) for l in range(0, w, patch_size)]
 
     def _thumb_tiff():
@@ -240,7 +248,7 @@ def make_bench_tasks(tiff_path, svs_path, dicom_path, dicom_lossless_path,
     def _patches_svs():
         slide = openslide.OpenSlide(str(svs_path))
         w, h = slide.dimensions
-        patches = [slide.read_region((l, t), 0, (min(patch_size, w - l), min(patch_size, h - t)))
+        patches = [_pad_patch(slide.read_region((l, t), 0, (min(patch_size, w - l), min(patch_size, h - t))))
                    for t in range(0, h, patch_size) for l in range(0, w, patch_size)]
         slide.close(); return patches
 
@@ -250,27 +258,57 @@ def make_bench_tasks(tiff_path, svs_path, dicom_path, dicom_lossless_path,
 
     def _patches_dicom():
         ds = pydicom.dcmread(str(dicom_path))
-        return [Image.open(io.BytesIO(f)) for f in decode_data_sequence(ds.PixelData)]
+        return [Image.open(io.BytesIO(f)).convert("RGB") for f in decode_data_sequence(ds.PixelData)]
+
+    def _dicom_thumbnail(path):
+        # Assemble a low-resolution overview of every tile, not just frame 0.
+        ds = pydicom.dcmread(str(path))
+        if ds.DimensionOrganizationType != "TILED_FULL":
+            raise ValueError("This benchmark helper requires a TILED_FULL DICOM.")
+        width, height = int(ds.TotalPixelMatrixColumns), int(ds.TotalPixelMatrixRows)
+        columns = (width + int(ds.Columns) - 1) // int(ds.Columns)
+        scale = min(256 / width, 256 / height)
+        thumb = Image.new("RGB", (max(1, round(width * scale)), max(1, round(height * scale))), "white")
+        for index, frame in enumerate(decode_data_sequence(ds.PixelData)):
+            x, y = (index % columns) * int(ds.Columns), (index // columns) * int(ds.Rows)
+            right, bottom = min(x + int(ds.Columns), width), min(y + int(ds.Rows), height)
+            box = (round(x * scale), round(y * scale), round(right * scale), round(bottom * scale))
+            if box[2] > box[0] and box[3] > box[1]:
+                with Image.open(io.BytesIO(frame)) as tile:
+                    tile = tile.convert("RGB").crop((0, 0, right - x, bottom - y))
+                    thumb.paste(tile.resize((box[2] - box[0], box[3] - box[1]), Image.Resampling.BILINEAR), box[:2])
+        return thumb
 
     def _thumb_dicom():
-        ds = pydicom.dcmread(str(dicom_path))
-        thumb = Image.open(io.BytesIO(next(iter(decode_data_sequence(ds.PixelData)))))
-        thumb.thumbnail((256, 256)); return thumb
+        return _dicom_thumbnail(dicom_path)
 
     def _patches_dicom_lossless():
         ds = pydicom.dcmread(str(dicom_lossless_path))
-        return [Image.open(io.BytesIO(f)) for f in decode_data_sequence(ds.PixelData)]
+        return [Image.open(io.BytesIO(f)).convert("RGB") for f in decode_data_sequence(ds.PixelData)]
 
     def _thumb_dicom_lossless():
-        ds = pydicom.dcmread(str(dicom_lossless_path))
-        thumb = Image.open(io.BytesIO(next(iter(decode_data_sequence(ds.PixelData)))))
-        thumb.thumbnail((256, 256)); return thumb
+        return _dicom_thumbnail(dicom_lossless_path)
 
     def _pdigy_patches(label):
-        return lambda: _Dec(generated_files[label]).get_extracted_patches()
+        def extract():
+            dec = _Dec(generated_files[label])
+            patches = []
+            occupied = np.argwhere(dec.filter_map) if dec.filter_map is not None else np.argwhere(np.ones((dec.dimy, dec.dimx)))
+            for (row, col), data in zip(occupied, dec.get_extracted_patches(include_preview_patches=True)):
+                with Image.open(io.BytesIO(data)) as patch:
+                    patch = patch.convert("RGB")
+                    if dec.patch_modes is not None and dec.patch_modes[row, col] == 2:
+                        patch = patch.resize((dec.patch_size, dec.patch_size), Image.Resampling.BILINEAR)
+                    patches.append(_pad_patch(patch))
+            return patches
+        return extract
 
     def _pdigy_thumb(label):
-        return lambda: _Dec(generated_files[label]).thumbnail_image
+        def thumbnail():
+            thumb = _Dec(generated_files[label]).thumbnail_image.copy()
+            thumb.thumbnail((256, 256))
+            return thumb
+        return thumbnail
 
     return [
         ("TIFF",                              _patches_tiff,                          _thumb_tiff),

@@ -151,7 +151,8 @@ class pdigy:
         serialized = pickle.dumps(patch_payload)
         compressed = zipper.compress(serialized) if self.compression else serialized
 
-        file_content += bytearray.fromhex(self._size_to_hex(len(compressed), 8))
+        # 8-byte length field — supports patch payloads up to 16 EB (large slides need it)
+        file_content += len(compressed).to_bytes(8, byteorder="big")
         file_content += compressed
         file_content += self.encode_meta(self.meta_df)
         return file_content
