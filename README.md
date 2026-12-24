@@ -2,7 +2,7 @@
 
 # pdigy
 
-A pathology digital image compression and storage format for whole slide images (WSI).
+A pathology digital image compression and storage format for whole slide images (WSI) built by Sean Hacking and Ozgur Sahin.
 
 <!-- ## Installation
 
